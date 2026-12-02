@@ -8,6 +8,10 @@ on:
 env:
   FLUTTER_VERSION: "3.24.5"
   LLVM_VERSION: "15.0.6"
+  # install-llvm-action@v2 只有 version 一个 output, 没有 LLVM_PATH,
+  # 因此目录必须显式指定, 并据此写死 LIBCLANG_PATH 供 bindgen(hwcodec) 使用
+  LLVM_DIR: 'C:\Program Files\LLVM'
+  LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
   RUST_VERSION: "1.75"
   VCPKG_TRIPLET: "x64-windows-static"
 
@@ -53,10 +57,17 @@ jobs:
           grep -n '21114' src/common.rs || grep -n 'desk.wzhen.dpdns.org' src/common.rs
 
       - name: Install LLVM
-        id: llvm
         uses: KyleMayes/install-llvm-action@v2
         with:
           version: ${{ env.LLVM_VERSION }}
+          directory: ${{ env.LLVM_DIR }}
+
+      - name: Verify libclang
+        shell: bash
+        run: |
+          echo "LIBCLANG_PATH=$LIBCLANG_PATH"
+          ls -l "$LIBCLANG_PATH/libclang.dll"
+          "$LIBCLANG_PATH/clang.exe" --version | head -2
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@v1
@@ -75,7 +86,6 @@ jobs:
       - name: Install vcpkg dependencies
         shell: bash
         env:
-          LIBCLANG_PATH: ${{ steps.llvm.outputs.LLVM_PATH }}/bin
           VCPKG_DEFAULT_HOST_TRIPLET: ${{ env.VCPKG_TRIPLET }}
         run: |
           "$VCPKG_INSTALLATION_ROOT/vcpkg" install \
@@ -101,9 +111,12 @@ jobs:
       - name: Build
         shell: bash
         env:
-          LIBCLANG_PATH: ${{ steps.llvm.outputs.LLVM_PATH }}/bin
           VCPKG_DEFAULT_HOST_TRIPLET: ${{ env.VCPKG_TRIPLET }}
-        run: python ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          CARGO_INCREMENTAL: "0"
+        run: |
+          echo "LIBCLANG_PATH=$LIBCLANG_PATH"
+          ls -l "$LIBCLANG_PATH/libclang.dll"
+          python ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram
 
       - name: Pack
         shell: pwsh
