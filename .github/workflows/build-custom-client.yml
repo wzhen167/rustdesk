@@ -26,7 +26,7 @@ jobs:
           import re
           domain = "desk.wzhen.dpdns.org"
           key    = "LaPKx5AvU5BCi3E13uLIqUtizSNfoFnDArtfL7M0lzQ="
-          api    = "http://desk.wzhen.dpdns.org:21114"
+          api    = "https://desk.wzhen.dpdns.org"
 
           p = "libs/hbb_common/src/config.rs"
           s = open(p, encoding="utf-8").read()
@@ -50,7 +50,7 @@ jobs:
         run: |
           grep -n 'RENDEZVOUS_SERVERS: &\[&str\]' libs/hbb_common/src/config.rs
           grep -n 'RS_PUB_KEY: &str' libs/hbb_common/src/config.rs
-          grep -n '21114' src/common.rs
+          grep -n '21114' src/common.rs || grep -n 'desk.wzhen.dpdns.org' src/common.rs
 
       - name: Install LLVM
         id: llvm
@@ -63,6 +63,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: x86_64-pc-windows-msvc
+          components: rustfmt
 
       - name: Install Flutter
         uses: subosito/flutter-action@v2
