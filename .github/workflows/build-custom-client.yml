@@ -1,0 +1,117 @@
+name: build-custom-client
+# 放到 fork 仓库的 .github/workflows/build-custom-client.yml
+# 在 Actions 页手动 Run workflow, 产物即定制客户端压缩包, 无需本地装任何东西
+
+on:
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: "3.24.5"
+  LLVM_VERSION: "15.0.6"
+  RUST_VERSION: "1.75"
+  VCPKG_TRIPLET: "x64-windows-static"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Patch self-hosted server into source
+        shell: python
+        run: |
+          import re
+          domain = "desk.wzhen.dpdns.org"
+          key    = "LaPKx5AvU5BCi3E13uLIqUtizSNfoFnDArtfL7M0lzQ="
+          api    = "http://desk.wzhen.dpdns.org:21114"
+
+          p = "libs/hbb_common/src/config.rs"
+          s = open(p, encoding="utf-8").read()
+          s, n1 = re.subn(r'pub const RENDEZVOUS_SERVERS: &\[&str\] = &\[[^\]]*\];',
+                          'pub const RENDEZVOUS_SERVERS: &[&str] = &["%s"];' % domain, s)
+          s, n2 = re.subn(r'pub const RS_PUB_KEY: &str = "[^"]*";',
+                          'pub const RS_PUB_KEY: &str = "%s";' % key, s)
+          assert n1 == 1 and n2 == 1, (n1, n2)
+          open(p, "w", encoding="utf-8", newline="\n").write(s)
+
+          p = "src/common.rs"
+          s = open(p, encoding="utf-8").read()
+          s, n3 = re.subn(r'"https://admin\.rustdesk\.com"\.to_owned\(\)',
+                          '"%s".to_owned()' % api, s)
+          assert n3 == 1, n3
+          open(p, "w", encoding="utf-8", newline="\n").write(s)
+          print("patched ok")
+
+      - name: Verify patch
+        shell: bash
+        run: |
+          grep -n 'RENDEZVOUS_SERVERS: &\[&str\]' libs/hbb_common/src/config.rs
+          grep -n 'RS_PUB_KEY: &str' libs/hbb_common/src/config.rs
+          grep -n '21114' src/common.rs
+
+      - name: Install LLVM
+        id: llvm
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        env:
+          LIBCLANG_PATH: ${{ steps.llvm.outputs.LLVM_PATH }}/bin
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ env.VCPKG_TRIPLET }}
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install \
+            --triplet ${{ env.VCPKG_TRIPLET }} \
+            --x-install-root="$VCPKG_INSTALLATION_ROOT/installed"
+
+      - name: Install bridge codegen
+        shell: bash
+        run: |
+          cargo install cargo-expand --version 1.0.95 --locked
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
+
+      - name: Generate flutter-rust bridge
+        shell: bash
+        run: |
+          pushd flutter && flutter pub get && popd
+          ~/.cargo/bin/flutter_rust_bridge_codegen \
+            --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+
+      - name: Build
+        shell: bash
+        env:
+          LIBCLANG_PATH: ${{ steps.llvm.outputs.LLVM_PATH }}/bin
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ env.VCPKG_TRIPLET }}
+        run: python ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+
+      - name: Pack
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "flutter/build/windows/x64/runner/Release/*" -DestinationPath rustdesk-custom-win64.zip -Force
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-custom-win64
+          path: rustdesk-custom-win64.zip
+          retention-days: 14
