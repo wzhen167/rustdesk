@@ -83,14 +83,26 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
+      - name: Configure vcpkg env
+        shell: bash
+        run: |
+          echo "VCPKG_INSTALLATION_ROOT=$VCPKG_INSTALLATION_ROOT"
+          test -x "$VCPKG_INSTALLATION_ROOT/vcpkg.exe"
+          # hwcodec/build.rs 里写的是 std::env::var("VCPKG_ROOT").unwrap(),
+          # runner 只提供 VCPKG_INSTALLATION_ROOT, 必须显式补上 VCPKG_ROOT
+          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_TRIPLET=$VCPKG_TRIPLET" >> "$GITHUB_ENV"
+
       - name: Install vcpkg dependencies
         shell: bash
         env:
           VCPKG_DEFAULT_HOST_TRIPLET: ${{ env.VCPKG_TRIPLET }}
         run: |
-          "$VCPKG_INSTALLATION_ROOT/vcpkg" install \
+          "$VCPKG_ROOT/vcpkg" install \
             --triplet ${{ env.VCPKG_TRIPLET }} \
-            --x-install-root="$VCPKG_INSTALLATION_ROOT/installed"
+            --x-install-root="$VCPKG_ROOT/installed"
+          echo "--- installed libs ---"
+          ls "$VCPKG_ROOT/installed/${{ env.VCPKG_TRIPLET }}/lib" | grep -E 'avcodec|avutil|avformat|mfx' || true
 
       - name: Install bridge codegen
         shell: bash
@@ -115,7 +127,9 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: |
           echo "LIBCLANG_PATH=$LIBCLANG_PATH"
+          echo "VCPKG_ROOT=$VCPKG_ROOT"
           ls -l "$LIBCLANG_PATH/libclang.dll"
+          test -f "$VCPKG_ROOT/installed/${{ env.VCPKG_TRIPLET }}/lib/avcodec.lib"
           python ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram
 
       - name: Pack
