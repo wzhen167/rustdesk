@@ -30,6 +30,17 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
+          echo "===== apt 诊断 ====="
+          apt-mark showhold || true
+          apt-cache policy libunwind-dev libunwind8 liblzma-dev 2>&1 | sed 's/^/  /' || true
+          echo "===================="
+          # libgstreamer1.0-dev 依赖 libunwind-dev；镜像上 direct 安装可能因版本钉死失败，先单独解决可打印真实原因
+          if ! sudo apt-get install -y --no-install-recommends libunwind-dev; then
+            echo "::warning::libunwind-dev 直接安装失败，尝试 downgrade / 修复"
+            sudo apt-get install -y --no-install-recommends --allow-downgrades libunwind-dev \
+              || { sudo apt-get -o Debug::pkgProblemResolver=yes install -y libunwind-dev || true; \
+                   echo "::error::无法安装 libunwind-dev"; exit 1; }
+          fi
           sudo apt-get install -y --no-install-recommends \
             clang libclang-dev llvm \
             cmake ninja-build pkg-config meson nasm yasm \
