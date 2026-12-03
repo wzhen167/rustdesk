@@ -1,0 +1,184 @@
+name: build-custom-android
+# 放到 fork 仓库的 .github/workflows/build-custom-android.yml
+# 产出 arm64-v8a 的定制 APK, 内嵌 desk.wzhen.dpdns.org 自建服务器
+
+on:
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: "3.24.5"
+  RUST_VERSION: "1.75"
+  CARGO_NDK_VERSION: "3.1.2"
+  NDK_VERSION: "r28c"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  ANDROID_ABI: "arm64-v8a"
+  RUST_TARGET: "aarch64-linux-android"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+
+      - name: Install apt dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake curl gcc-multilib git g++ g++-multilib \
+            libc6-dev libclang-dev libunwind-dev nasm ninja-build \
+            openjdk-17-jdk-headless pkg-config tree wget unzip
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Patch self-hosted server into source
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          domain = "desk.wzhen.dpdns.org"
+          key    = "LaPKx5AvU5BCi3E13uLIqUtizSNfoFnDArtfL7M0lzQ="
+          api    = "https://desk.wzhen.dpdns.org"
+
+          p = "libs/hbb_common/src/config.rs"
+          s = open(p, encoding="utf-8").read()
+          s, n1 = re.subn(r'pub const RENDEZVOUS_SERVERS: &\[&str\] = &\[[^\]]*\];',
+                          'pub const RENDEZVOUS_SERVERS: &[&str] = &["%s"];' % domain, s)
+          s, n2 = re.subn(r'pub const RS_PUB_KEY: &str = "[^"]*";',
+                          'pub const RS_PUB_KEY: &str = "%s";' % key, s)
+          assert n1 == 1 and n2 == 1, (n1, n2)
+          open(p, "w", encoding="utf-8", newline="\n").write(s)
+
+          p = "src/common.rs"
+          s = open(p, encoding="utf-8").read()
+          s, n3 = re.subn(r'"https://admin\.rustdesk\.com"\.to_owned\(\)',
+                          '"%s".to_owned()' % api, s)
+          assert n3 == 1, n3
+          open(p, "w", encoding="utf-8", newline="\n").write(s)
+          print("patched ok")
+          PY
+
+      - name: Verify patch
+        shell: bash
+        run: |
+          grep -n 'RENDEZVOUS_SERVERS: &\[&str\]' libs/hbb_common/src/config.rs
+          grep -n 'RS_PUB_KEY: &str' libs/hbb_common/src/config.rs
+          grep -n 'desk.wzhen.dpdns.org' src/common.rs
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Patch Flutter SDK
+        shell: bash
+        run: |
+          cd "$(dirname "$(dirname "$(which flutter)")")"
+          git apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          echo "flutter patched"
+
+      - name: Flutter pub get
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Setup NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: ${{ runner.temp }}/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          runVcpkgInstall: false
+          doNotCache: true
+
+      - name: Build vcpkg dependencies for Android
+        shell: bash
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          echo "VCPKG_ROOT=$VCPKG_ROOT"
+          test -x "$VCPKG_ROOT/vcpkg"
+          ./flutter/build_android_deps.sh ${{ env.ANDROID_ABI }}
+          ls "$VCPKG_ROOT/installed/arm64-android/lib" | grep -E 'avcodec|avutil|opus|vpx' || true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: ${{ env.RUST_TARGET }}
+          components: rustfmt
+
+      - name: Install bridge codegen
+        shell: bash
+        run: |
+          cargo install cargo-expand --version 1.0.95 --locked
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
+
+      - name: Generate flutter-rust bridge
+        shell: bash
+        run: |
+          ~/.cargo/bin/flutter_rust_bridge_codegen \
+            --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+
+      - name: Build rustdesk lib for android
+        shell: bash
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          echo "VCPKG_ROOT=$VCPKG_ROOT"
+          test -f "$VCPKG_ROOT/installed/arm64-android/lib/libavcodec.a"
+          cargo install cargo-ndk --version ${{ env.CARGO_NDK_VERSION }} --locked
+          ./flutter/ndk_arm64.sh
+          ls -lh "target/${{ env.RUST_TARGET }}/release/liblibrustdesk.so"
+
+      - name: Build APK
+        shell: bash
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" flutter/android/gradle.properties
+          sed -i "s/signingConfigs.release/signingConfigs.debug/g" flutter/android/app/build.gradle
+          NDK="${{ steps.setup-ndk.outputs.ndk-path }}"
+          mkdir -p flutter/android/app/src/main/jniLibs/arm64-v8a
+          cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" \
+             flutter/android/app/src/main/jniLibs/arm64-v8a/
+          cp "target/${{ env.RUST_TARGET }}/release/liblibrustdesk.so" \
+             flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
+          pushd flutter
+          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          popd
+          mkdir -p dist
+          cp flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/rustdesk-custom-arm64.apk
+          ls -lh dist
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-custom-android-arm64
+          path: dist/rustdesk-custom-arm64.apk
+          retention-days: 14
