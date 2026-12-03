@@ -86,9 +86,20 @@ jobs:
       - name: Patch Flutter SDK
         shell: bash
         run: |
-          cd "$(dirname "$(dirname "$(which flutter)")")"
-          git apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
-          echo "flutter patched"
+          SDK="${FLUTTER_ROOT:-$(dirname "$(dirname "$(which flutter)")")}"
+          cd "$SDK"
+          PATCH="$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          if git apply --reverse --check "$PATCH" 2>/dev/null; then
+            echo "patch already applied in cached SDK, skip"
+          elif git apply --check "$PATCH" 2>/dev/null; then
+            git apply "$PATCH"
+            echo "flutter patched"
+          else
+            echo "::error::flutter patch neither applies cleanly nor is already applied"
+            git status --porcelain | head
+            exit 1
+          fi
+          git diff --stat | tail -3
 
       - name: Flutter pub get
         working-directory: flutter
