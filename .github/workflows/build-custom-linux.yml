@@ -206,18 +206,28 @@ jobs:
         run: |
           set -euo pipefail
           deb=dist/rustdesk-custom-amd64.deb
-          dpkg-deb -c "$deb" | head -20
+          # 注意：不要用 `dpkg-deb -c | head`，head 提前退出会触发 SIGPIPE + pipefail 误判失败
+          dpkg-deb -c "$deb" | sed -n '1,12p'
           dpkg-deb -c "$deb" | grep -q 'usr/lib/rustdesk/libdrmtap.so.0' \
-            && echo "libdrmtap: present" || echo "libdrmtap: MISSING"
+            || { echo "::error::libdrmtap.so.0 missing from deb"; exit 1; }
+          echo "libdrmtap: present"
           rm -rf /tmp/ver && dpkg-deb -x "$deb" /tmp/ver
           so=/tmp/ver/usr/share/rustdesk/lib/librustdesk.so
-          ls -l "$so" /tmp/ver/usr/bin/rustdesk 2>/dev/null || true
-          echo -n "desk.wzhen.dpdns.org = "; grep -a -o -c "desk\.wzhen\.dpdns\.org" "$so" || true
-          echo -n "RS_PUB_KEY          = "; grep -a -o -c "LaPKx5AvU5BCi3E13uLIqUtizSNfoFnDArtfL7M0lzQ=" "$so" || true
-          echo -n "admin.rustdesk.com  = "; grep -a -o -c "admin\.rustdesk\.com" "$so" || true
+          test -f "$so" || { echo "::error::librustdesk.so not found at $so"; find /tmp/ver -name 'librustdesk.so' ; exit 1; }
+          ls -l "$so" /tmp/ver/usr/bin/rustdesk
+          n_dom=$(grep -a -o -c "desk\.wzhen\.dpdns\.org" "$so" || true)
+          n_key=$(grep -a -o -c "LaPKx5AvU5BCi3E13uLIqUtizSNfoFnDArtfL7M0lzQ=" "$so" || true)
+          n_adm=$(grep -a -o -c "admin\.rustdesk\.com" "$so" || true)
+          echo "desk.wzhen.dpdns.org = $n_dom"
+          echo "RS_PUB_KEY           = $n_key"
+          echo "admin.rustdesk.com   = $n_adm"
+          test "${n_dom:-0}" -gt 0 || { echo "::error::rendezvous domain not compiled into librustdesk.so"; exit 1; }
+          test "${n_key:-0}" -gt 0 || { echo "::error::RS_PUB_KEY not compiled into librustdesk.so"; exit 1; }
+          test "${n_adm:-0}" -eq 0 || { echo "::warning::admin.rustdesk.com still present ($n_adm)"; }
           dpkg-deb -f "$deb" Package Version Architecture Depends
 
       - name: Upload
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: rustdesk-custom-linux-x64
