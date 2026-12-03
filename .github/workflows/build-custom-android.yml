@@ -176,6 +176,40 @@ jobs:
           cp flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/rustdesk-custom-arm64.apk
           ls -lh dist
 
+      - name: Sign APK with release keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 未设置, 产物保持 debug 签名"
+            exit 0
+          fi
+          set -euo pipefail
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          export PATH="$JAVA_HOME/bin:$PATH"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          echo "build-tools: $BT"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          test -s "$RUNNER_TEMP/release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS" >/dev/null
+          cp dist/rustdesk-custom-arm64.apk "$RUNNER_TEMP/unsigned.apk"
+          "$BT/zipalign" -p -f 4 "$RUNNER_TEMP/unsigned.apk" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign \
+            --ks "$RUNNER_TEMP/release.jks" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --key-pass "pass:$KEYSTORE_PASSWORD" \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --out dist/rustdesk-custom-arm64.apk \
+            "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --verbose --print-certs dist/rustdesk-custom-arm64.apk
+          rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/unsigned.apk" "$RUNNER_TEMP/aligned.apk"
+          ls -lh dist
+
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
