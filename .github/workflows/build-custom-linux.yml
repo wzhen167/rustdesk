@@ -206,14 +206,16 @@ jobs:
         run: |
           set -euo pipefail
           deb=dist/rustdesk-custom-amd64.deb
-          # 注意：不要用 `dpkg-deb -c | head`，head 提前退出会触发 SIGPIPE + pipefail 误判失败
-          dpkg-deb -c "$deb" | sed -n '1,12p'
-          dpkg-deb -c "$deb" | grep -q 'usr/lib/rustdesk/libdrmtap.so.0' \
+          # 所有检查都走临时文件：`dpkg-deb -c | grep -q` 会因 grep 提前退出产生 SIGPIPE，
+          # 在 pipefail 下把 dpkg-deb 的 141/2 当成失败，误报 missing
+          dpkg-deb -c "$deb" > /tmp/deb-list.txt
+          sed -n '1,12p' /tmp/deb-list.txt
+          grep -q 'usr/lib/rustdesk/libdrmtap\.so\.0' /tmp/deb-list.txt \
             || { echo "::error::libdrmtap.so.0 missing from deb"; exit 1; }
           echo "libdrmtap: present"
           rm -rf /tmp/ver && dpkg-deb -x "$deb" /tmp/ver
           so=/tmp/ver/usr/share/rustdesk/lib/librustdesk.so
-          test -f "$so" || { echo "::error::librustdesk.so not found at $so"; find /tmp/ver -name 'librustdesk.so' ; exit 1; }
+          test -f "$so" || { echo "::error::librustdesk.so not found at $so"; find /tmp/ver -name 'librustdesk.so'; exit 1; }
           ls -l "$so" /tmp/ver/usr/bin/rustdesk
           n_dom=$(grep -a -o -c "desk\.wzhen\.dpdns\.org" "$so" || true)
           n_key=$(grep -a -o -c "LaPKx5AvU5BCi3E13uLIqUtizSNfoFnDArtfL7M0lzQ=" "$so" || true)
