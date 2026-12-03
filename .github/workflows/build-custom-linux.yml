@@ -160,6 +160,8 @@ jobs:
       - name: Generate flutter-rust bridge
         shell: bash
         run: |
+          pushd flutter && flutter pub get && popd
+          test -f flutter/.dart_tool/package_config.json || { echo "::error::flutter pub get did not produce package_config.json"; exit 1; }
           ~/.cargo/bin/flutter_rust_bridge_codegen \
             --rust-input ./src/flutter_ffi.rs \
             --dart-output ./flutter/lib/generated_bridge.dart \
